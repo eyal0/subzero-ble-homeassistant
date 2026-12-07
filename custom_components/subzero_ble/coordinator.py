@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 from datetime import timedelta
 import json
 import logging
+import math
 from typing import Any, NoReturn, TypedDict, TypeVar
 
 from homeassistant.components import bluetooth
@@ -326,25 +327,94 @@ def format_version(data: SubZeroData) -> str | None:
     return str(value)
 
 
+def _is_ascii_digits(text: str) -> bool:
+    """Return True if text is a non-empty string of ASCII digits."""
+    return bool(text) and text.isascii() and text.isdigit()
+
+
+def _parse_uptime_str(value: str) -> int | None:
+    """Parse an uptime string, including Sub-Zero's 8-char truncated format.
+
+    Firmware formats uptime with `snprintf(buf, 9, "%02d:%02d:%02d", h, m, s)`,
+    so as the hour count grows past 99 the trailing fields are clipped:
+      0..99 h:            "HH:MM:SS"
+      100..999 h:         "HHH:MM:S"   (tens digit of seconds)
+      1,000..9,999 h:     "HHHH:MM:"   (seconds dropped)
+      10,000..99,999 h:   "HHHHH:MM"   (colon and seconds dropped)
+      100,000..999,999 h: "HHHHHH:M"   (tens digit of minutes)
+      1,000,000+ h:       "HHHHHHH:"   (minutes and seconds dropped)
+    """
+    parts = value.split(":")
+    if len(parts) == 2:
+        if len(value) != 8:
+            return None
+        hours_str, minutes_str = parts
+        if not _is_ascii_digits(hours_str):
+            return None
+        if len(hours_str) == 5 and len(minutes_str) == 2:
+            if not _is_ascii_digits(minutes_str):
+                return None
+            minutes = int(minutes_str)
+        elif len(hours_str) == 6 and len(minutes_str) == 1:
+            if not _is_ascii_digits(minutes_str):
+                return None
+            minutes = int(minutes_str) * 10
+        elif len(hours_str) == 7 and minutes_str == "":
+            minutes = 0
+        else:
+            return None
+        if minutes >= 60:
+            return None
+        return int(hours_str) * 3600 + minutes * 60
+
+    if len(parts) == 3:
+        hours_str, minutes_str, seconds_str = parts
+        if not _is_ascii_digits(hours_str) or not _is_ascii_digits(minutes_str):
+            return None
+        if len(minutes_str) > 2:
+            return None
+        minutes = int(minutes_str)
+        if minutes >= 60:
+            return None
+        if seconds_str == "":
+            if not (len(value) == 8 and len(hours_str) == 4 and len(minutes_str) == 2):
+                return None
+            seconds = 0
+        elif (
+            len(value) == 8
+            and len(hours_str) == 3
+            and len(minutes_str) == 2
+            and len(seconds_str) == 1
+        ):
+            if not _is_ascii_digits(seconds_str):
+                return None
+            seconds = int(seconds_str) * 10
+        else:
+            if not _is_ascii_digits(seconds_str) or len(seconds_str) > 2:
+                return None
+            seconds = int(seconds_str)
+        if seconds >= 60:
+            return None
+        return int(hours_str) * 3600 + minutes * 60 + seconds
+
+    return None
+
+
 def parse_uptime_seconds(data: SubZeroData) -> int | None:
-    """Parse appliance uptime (`HH:MM:SS` or seconds) into seconds."""
+    """Parse appliance uptime (`HH:MM:SS`, 8-char truncated, or seconds) into seconds."""
     if "uptime" not in data.fields:
         return None
     value = data.fields["uptime"]
-    if value is None:
-        return None
-    if isinstance(value, bool):
+    if value is None or isinstance(value, bool):
         return None
     if isinstance(value, (int, float)):
+        if isinstance(value, float) and not math.isfinite(value):
+            return None
+        if value < 0:
+            return None
         return int(value)
     if isinstance(value, str):
-        parts = value.split(":")
-        if len(parts) == 3:
-            try:
-                hours, minutes, seconds = (int(part) for part in parts)
-            except ValueError:
-                return None
-            return hours * 3600 + minutes * 60 + seconds
+        return _parse_uptime_str(value)
     return None
 
 
