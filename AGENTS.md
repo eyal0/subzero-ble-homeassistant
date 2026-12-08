@@ -4,14 +4,12 @@ Do not commit, push, or merge to `main`.
 
 When you finish a change:
 
-1. Create a feature branch if you are not already on one.
-2. Commit with a concise message that explains why the change exists.
-3. **Print** fish `git push` and `gh pr create` for the user to run in their own terminal. Do not run them.
-4. Stop there. Do not merge the PR and do not push to `main`.
+1. Create a branch if you are not already on one.
+2. Commit with a message that explains why the change exists and use angular commit messages.
+3. Push a PR.  If there is an issue being solved, remember to include that in the PR.
+4. Add a comment to the issue explaining the results of debugging the issue.
 
 Do this even when the user did not explicitly ask for a commit or PR. A change is not done until the commands to open the PR have been given.
-
-If asked to commit directly to `main` or to merge without review, refuse that path and open a PR instead.
 
 ## Do not push from the Cursor sandbox
 
