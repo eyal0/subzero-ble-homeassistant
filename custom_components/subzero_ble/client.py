@@ -181,13 +181,22 @@ class SubZeroBleClient:
         device to each BleakClient still watching that device. If an older
         GATT client survives a reconnect, each indication reaches our handler
         twice and the two copies interleave in the reassembly buffer
-        (issue #36). Drop data from any client that is no longer current.
+        (issues #36, #41). Drop data from any client that is no longer current.
         """
+        warned = False
 
         def _handler(
             characteristic: BleakGATTCharacteristic, data: bytearray
         ) -> None:
+            nonlocal warned
             if client is not self._client:
+                if not warned:
+                    warned = True
+                    _LOGGER.warning(
+                        "Ignoring indications from an earlier GATT client for %s "
+                        "that was not closed",
+                        self._ble_device.address,
+                    )
                 _BLE_LOG.debug(
                     "Ignoring %s-byte indication on %s from a replaced GATT client",
                     len(data),
@@ -543,16 +552,24 @@ class SubZeroBleClient:
             self._ble_device.name,
             self._ble_device.address,
         )
-        self._client = await asyncio.wait_for(
-            establish_connection(
-                BleakClientWithServiceCache,
-                self._ble_device,
-                name=self._ble_device.name or self._ble_device.address,
-                disconnected_callback=self._disconnected,
-                max_attempts=3,
-            ),
-            timeout=CONNECT_TIMEOUT,
-        )
+        try:
+            self._client = await asyncio.wait_for(
+                establish_connection(
+                    BleakClientWithServiceCache,
+                    self._ble_device,
+                    name=self._ble_device.name or self._ble_device.address,
+                    disconnected_callback=self._disconnected,
+                    max_attempts=3,
+                ),
+                timeout=CONNECT_TIMEOUT,
+            )
+        except TimeoutError as err:
+            # str(TimeoutError()) is empty, which left "Could not verify PIN: "
+            # and "poll failed ...; retrying: " with no reason (issue #41).
+            raise BleakError(
+                f"Timed out after {CONNECT_TIMEOUT:.0f}s connecting to Sub-Zero "
+                f"{self._ble_device.address}"
+            ) from err
         _log_gatt_table(self._client)
         _BLE_LOG.debug(
             "Connected to %s mtu=%s rssi=%s",
