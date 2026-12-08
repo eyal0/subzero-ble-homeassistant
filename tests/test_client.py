@@ -272,3 +272,53 @@ class StaleGattClientTests(unittest.IsolatedAsyncioTestCase):
         leftover.disconnect.assert_awaited_once()
         self.assertIs(client._client, fresh)
         self.assertEqual(client._poll_channel.uuid, CHAR_D7_UUID)
+
+    async def test_many_replaced_clients_warn_once_each(self) -> None:
+        """Issue #41: three stale clients tripled every fragment."""
+        client = SubZeroBleClient(_ble_device(), pin=PIN)
+        d7 = _char(CHAR_D7_UUID)
+        handlers = []
+        for _ in range(4):
+            gatt = _gatt_with_channels(CHAR_D7_UUID)
+            gatt.start_notify = AsyncMock(
+                side_effect=lambda _char, cb: handlers.append(cb)
+            )
+            client._client = gatt
+            client._subscribed.clear()
+            await client._subscribe(d7)
+
+        loop = asyncio.get_running_loop()
+        client._response_future = loop.create_future()
+        client._expect_uuid = CHAR_D7_UUID.lower()
+        with self.assertLogs(
+            "custom_components.subzero_ble.client", level="WARNING"
+        ) as logs:
+            for fragment in (b'{"status":0,', b'"resp":{"ref_set', b'_temp":38}}\n'):
+                for handler in handlers:
+                    handler(d7, bytearray(fragment))
+        raw = await asyncio.wait_for(client._response_future, timeout=1)
+
+        self.assertEqual(raw, b'{"status":0,"resp":{"ref_set_temp":38}}')
+        stale_warnings = [line for line in logs.output if "earlier GATT client" in line]
+        self.assertEqual(len(stale_warnings), 3)
+
+
+class ConnectTimeoutTests(unittest.IsolatedAsyncioTestCase):
+    async def test_connect_timeout_has_a_message(self) -> None:
+        """Issue #41: a connect timeout used to log an empty error."""
+        client = SubZeroBleClient(_ble_device(), pin=PIN)
+
+        async def hang(*_args: object, **_kwargs: object) -> None:
+            await asyncio.sleep(10)
+
+        with (
+            patch(
+                "custom_components.subzero_ble.client.establish_connection",
+                new=hang,
+            ),
+            patch("custom_components.subzero_ble.client.CONNECT_TIMEOUT", 0.01),
+        ):
+            with self.assertRaisesRegex(
+                BleakError, f"Timed out after 0s connecting to Sub-Zero {ADDRESS}"
+            ):
+                await client._connect_and_setup()
