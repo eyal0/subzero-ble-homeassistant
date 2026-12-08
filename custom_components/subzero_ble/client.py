@@ -172,6 +172,32 @@ class SubZeroBleClient:
             raise BleakError("Sub-Zero disconnected")
         return client
 
+    def _notification_handler_for(
+        self, client: BleakClientWithServiceCache
+    ) -> Callable[[BleakGATTCharacteristic, bytearray], None]:
+        """Return a notification callback that only accepts data from `client`.
+
+        Bleak's BlueZ backend hands every characteristic value change on a
+        device to each BleakClient still watching that device. If an older
+        GATT client survives a reconnect, each indication reaches our handler
+        twice and the two copies interleave in the reassembly buffer
+        (issue #36). Drop data from any client that is no longer current.
+        """
+
+        def _handler(
+            characteristic: BleakGATTCharacteristic, data: bytearray
+        ) -> None:
+            if client is not self._client:
+                _BLE_LOG.debug(
+                    "Ignoring %s-byte indication on %s from a replaced GATT client",
+                    len(data),
+                    _channel_name(characteristic),
+                )
+                return
+            self._notification_handler(characteristic, data)
+
+        return _handler
+
     def _notification_handler(
         self, characteristic: BleakGATTCharacteristic, data: bytearray
     ) -> None:
@@ -506,6 +532,11 @@ class SubZeroBleClient:
         encrypt_reconnect: bool = True,
     ) -> None:
         """Establish GATT, optionally pair, then subscribe."""
+        if self._client is not None:
+            # A half-set-up session (e.g. a failed write or unlock left no poll
+            # channel) is still connected with live subscriptions. Close it so
+            # it cannot keep feeding indications next to the new client.
+            await self._disconnect_unlocked()
         self._closing = False
         _LOGGER.info(
             "Connecting to Sub-Zero %s (%s)",
@@ -759,7 +790,8 @@ class SubZeroBleClient:
         uuid = str(characteristic.uuid).lower()
         if uuid in self._subscribed:
             return
-        assert self._client is not None
+        client = self._client
+        assert client is not None
         _BLE_LOG.debug(
             "CCCD subscribe %s handle=%s props=%s",
             _channel_name(characteristic),
@@ -767,7 +799,9 @@ class SubZeroBleClient:
             characteristic.properties,
         )
         await asyncio.wait_for(
-            self._client.start_notify(characteristic, self._notification_handler),
+            client.start_notify(
+                characteristic, self._notification_handler_for(client)
+            ),
             timeout=SUBSCRIBE_TIMEOUT,
         )
         self._subscribed.add(uuid)

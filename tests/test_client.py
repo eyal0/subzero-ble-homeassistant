@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import sys
 import types
 import unittest
@@ -210,3 +211,64 @@ class WriteDisplayPinTests(unittest.IsolatedAsyncioTestCase):
         client = self._client_with_channels()
         with self.assertRaisesRegex(BleakError, "D7 and D5 are not in the GATT table"):
             await client._write_display_pin(20)
+
+
+class StaleGattClientTests(unittest.IsolatedAsyncioTestCase):
+    """Issue #36: indications from a replaced GATT client doubled every fragment."""
+
+    async def test_indications_from_replaced_client_are_ignored(self) -> None:
+        client = SubZeroBleClient(_ble_device(), pin=PIN)
+        d7 = _char(CHAR_D7_UUID)
+        old_gatt = _gatt_with_channels(CHAR_D7_UUID)
+        new_gatt = _gatt_with_channels(CHAR_D7_UUID)
+        handlers = []
+        for gatt in (old_gatt, new_gatt):
+            gatt.start_notify = AsyncMock(
+                side_effect=lambda _char, cb: handlers.append(cb)
+            )
+            client._client = gatt
+            client._subscribed.clear()
+            await client._subscribe(d7)
+        old_handler, new_handler = handlers
+
+        loop = asyncio.get_running_loop()
+        client._response_future = loop.create_future()
+        client._expect_uuid = CHAR_D7_UUID.lower()
+        # BlueZ delivers each fragment to both clients, old one first.
+        for fragment in (b'{"status":0,"resp":{"ref_set', b'_temp":38}}\n'):
+            old_handler(d7, bytearray(fragment))
+            new_handler(d7, bytearray(fragment))
+        raw = await asyncio.wait_for(client._response_future, timeout=1)
+
+        self.assertEqual(raw, b'{"status":0,"resp":{"ref_set_temp":38}}')
+
+    async def test_connect_and_setup_closes_leftover_client(self) -> None:
+        """A connected client with no poll channel must not stay subscribed."""
+        client = SubZeroBleClient(_ble_device())
+        leftover = _connected_gatt_client()
+        leftover.disconnect = AsyncMock()
+        leftover.stop_notify = AsyncMock()
+        client._client = leftover
+        client._subscribed.add(CHAR_D7_UUID.lower())
+        fresh = _connected_gatt_client()
+        fresh.services = [
+            SimpleNamespace(uuid="svc", characteristics=[_char(CHAR_D7_UUID)])
+        ]
+        fresh.start_notify = AsyncMock()
+
+        with (
+            patch(
+                "custom_components.subzero_ble.client.establish_connection",
+                new=AsyncMock(return_value=fresh),
+            ),
+            patch(
+                "custom_components.subzero_ble.client.asyncio.sleep",
+                new=AsyncMock(),
+            ),
+        ):
+            await client._connect_and_setup()
+
+        leftover.stop_notify.assert_awaited_once_with(CHAR_D7_UUID.lower())
+        leftover.disconnect.assert_awaited_once()
+        self.assertIs(client._client, fresh)
+        self.assertEqual(client._poll_channel.uuid, CHAR_D7_UUID)
