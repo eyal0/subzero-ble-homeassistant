@@ -4,24 +4,16 @@ from collections.abc import Generator
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from pytest_homeassistant_custom_component.common import MockConfigEntry
+from pytest_homeassistant.common import MockConfigEntry
 
 from homeassistant.const import CONF_ADDRESS
 from homeassistant.core import HomeAssistant
-
-pytest_plugins = "pytest_homeassistant_custom_component"
 
 ADDRESS = "AA:BB:CC:DD:EE:FF"
 PIN = "123456"
 DEVICE_NAME = "SZG DEU2450C"
 DOMAIN = "subzero_ble"
 CONF_PIN = "pin"
-
-
-
-@pytest.fixture(autouse=True)
-def auto_enable_custom_integrations(enable_custom_integrations: None) -> None:
-    """Enable loading this repo's custom_components during tests."""
 
 
 @pytest.fixture(autouse=True)
